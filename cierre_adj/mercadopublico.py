@@ -39,6 +39,17 @@ PAUSA_API = float(os.getenv("MP_API_PAUSA", "6"))
 TIMEOUTS_PORTAL = tuple(int(x) for x in os.getenv("ADJ_TIMEOUTS_POR_INTENTO", "30,90,180").split(","))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+# Cabeceras de navegador para el portal. Medido 2026-11-06 en el container:
+# con el User-Agent propio de requests ("python-requests/2.34.2") el portal
+# devuelve 403 en TODAS las actas (80 intentos seguidos del 1 al 6 de noviembre,
+# ni una descarga); con estas cabeceras, HTTP 200 en el mismo segundo. Hasta
+# mediados de octubre el 403 no existía (el 1-oct se bajaron 333 actas sin un
+# solo 403): Mercado Público empezó a filtrar por User-Agent.
+CABECERAS_PORTAL = {
+    "User-Agent": UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "es-CL,es;q=0.9",
+}
 
 _ultima_llamada = 0.0
 
@@ -137,6 +148,17 @@ class ErrorTemporal(Exception):
     """Red, timeout o 5xx: se reintenta en la próxima corrida."""
 
 
+def nueva_sesion() -> requests.Session:
+    """Sesión para el portal, siempre con cabeceras de navegador.
+
+    requests.Session() nace con su propio User-Agent, así que un setdefault()
+    NO lo reemplaza: hay que asignarlo. Ese era el bug del 403 de noviembre.
+    """
+    sesion = requests.Session()
+    sesion.headers.update(CABECERAS_PORTAL)
+    return sesion
+
+
 def _html(url: str, sesion: requests.Session) -> BeautifulSoup:
     ultimo = None
     for t in TIMEOUTS_PORTAL:
@@ -176,8 +198,8 @@ def descargar_acta(licitacion: str, fecha_respaldo: str, sesion: requests.Sessio
     Devuelve {'estado': 'adjudicada'|'desierta'|'sin_items', 'filas': [tuplas en
     el orden de COLS_LICITACIONES], 'items': n, 'items_con_error': [..]}.
     Lanza SinActa o ErrorTemporal."""
-    sesion = sesion or requests.Session()
-    sesion.headers.setdefault("User-Agent", UA)
+    sesion = sesion or nueva_sesion()
+    sesion.headers.update(CABECERAS_PORTAL)
     soup = _html(f"{PORTAL}/Procurement/Modules/RFB/DetailsAcquisition.aspx?idlicitacion={licitacion}", sesion)
 
     desierta = soup.find(id="imgDesercion")

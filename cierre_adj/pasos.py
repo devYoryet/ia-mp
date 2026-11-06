@@ -18,8 +18,6 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-import requests
-
 from cierre_adj import bd, mercadopublico as mp, reglas
 
 
@@ -73,7 +71,7 @@ def descargar_actas(cn_c, licitaciones: list[tuple[str, str]], limite_minutos: f
     if not licitaciones:
         return res
     cols = ",".join(bd.COLS_LICITACIONES)
-    sesion = requests.Session()
+    sesion = mp.nueva_sesion()
     t0 = time.monotonic()
     for i, (lic, respaldo) in enumerate(licitaciones, 1):
         if limite_minutos and (time.monotonic() - t0) / 60 > limite_minutos:
