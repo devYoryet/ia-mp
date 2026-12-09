@@ -66,7 +66,7 @@ def descargar_actas(cn_c, licitaciones: list[tuple[str, str]], limite_minutos: f
     estado=1 solo si el acta quedó entera (adjudicada sin ítems con error),
     desierta o sin ítems. INSERT IGNORE sobre la clave UNICO: re-descargar un
     acta incompleta suma las filas que faltaban sin duplicar."""
-    res = {"adjudicadas": 0, "desiertas": 0, "sin_items": 0, "sin_acta": 0, "errores": 0,
+    res = {"adjudicadas": 0, "desiertas": 0, "sin_items": 0, "sin_acta": 0, "errores": 0, "bloqueadas": 0,
            "incompletas": [], "filas_insertadas": 0, "no_procesadas": 0}
     if not licitaciones:
         return res
@@ -88,6 +88,18 @@ def descargar_actas(cn_c, licitaciones: list[tuple[str, str]], limite_minutos: f
             res["sin_acta"] += 1
             _registrar_error(cn_c, lic, exc)
             continue
+        except mp.Bloqueado as exc:
+            # El portal rechaza nuestra IP y tampoco se pudo por proxy: no es un
+            # intento sobre esta licitación. Se registra (tipo 'Bloqueado') y se
+            # devuelve el contador, para que no la acerque a "no descargable".
+            res["bloqueadas"] += 1
+            _registrar_error(cn_c, lic, exc)
+            with cn_c.cursor() as cur:
+                cur.execute(f"""UPDATE {bd.DB_ADJ}.listado_api SET intentos = GREATEST(COALESCE(intentos, 0) - 1, 0)
+                                WHERE licitacion = %s""", (lic,))
+            cn_c.commit()
+            log(f"   acta {lic}: bloqueada ({exc})")
+            continue
         except Exception as exc:  # noqa: BLE001  red, formato: reintenta la próxima corrida
             res["errores"] += 1
             _registrar_error(cn_c, lic, exc)
@@ -108,6 +120,10 @@ def descargar_actas(cn_c, licitaciones: list[tuple[str, str]], limite_minutos: f
         if i % 25 == 0:
             log(f"   actas: {i}/{len(licitaciones)} procesadas, {res['filas_insertadas']} filas nuevas")
     log(f"   actas: {res}")
+    if mp.uso_proxy["bloqueos"]:
+        log(f"   portal: la IP del servidor fue bloqueada {mp.uso_proxy['bloqueos']} vez/veces; "
+            f"{mp.uso_proxy['paginas_por_proxy']} páginas bajadas por proxy"
+            + ("" if mp.proxy_configurado() else " (SIN proxy configurado: faltan PROXY_* en el .env)"))
     return res
 
 

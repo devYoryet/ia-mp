@@ -74,8 +74,10 @@ def mes_siguiente(anio: int, mes: int) -> tuple[int, int]:
     return (anio + 1, 1) if mes == 12 else (anio, mes + 1)
 
 
-def enviar(asunto: str, texto: str, destinos: str, log=print, adjuntos: list | None = None) -> bool:
-    """`adjuntos`: [(nombre, contenido en bytes, subtipo MIME)]."""
+def enviar(asunto: str, texto: str, destinos: str, log=print, adjuntos: list | None = None,
+           html: str | None = None) -> bool:
+    """`adjuntos`: [(nombre, contenido en bytes, subtipo MIME)].
+    `html`: cuerpo HTML ya armado (tablas); si falta, se arma desde `texto`."""
     remitente = os.getenv("ALERT_EMAIL_SENDER", REMITENTE_POR_DEFECTO)
     asunto = PREFIJO + asunto
     clave = os.getenv("ALERT_EMAIL_PASSWORD", "").replace(" ", "")
@@ -89,8 +91,10 @@ def enviar(asunto: str, texto: str, destinos: str, log=print, adjuntos: list | N
     msg["From"] = remitente
     msg["To"] = destinos
     cuerpo.attach(MIMEText(texto, "plain", "utf-8"))
-    html = "".join(f"<p>{linea}</p>" if linea else "" for linea in texto.split("\n\n"))
-    cuerpo.attach(MIMEText(f"<div style='font-family:Arial,sans-serif;font-size:14px'>{html}</div>", "html", "utf-8"))
+    if html is None:
+        html = "".join(f"<p>{linea}</p>" if linea else "" for linea in texto.split("\n\n"))
+        html = f"<div style='font-family:Arial,sans-serif;font-size:14px'>{html}</div>"
+    cuerpo.attach(MIMEText(html, "html", "utf-8"))
     if adjuntos:
         msg.attach(cuerpo)
         for nombre, datos, subtipo in adjuntos:

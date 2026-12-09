@@ -40,6 +40,12 @@ del día en que se calculan; el batch histórico corría ~el 15 (medido: julio
 2026 en tabla 4.511 proveedores = corte 15-08; con corte día 1 serían 2.073).
 Correo técnico (correo.py) con FALLA, AVISO o caída; aviso a gerencia al cerrar.
 
+Qué frena el sello (V3): solo las actas del mes aún sin evidencia. Un acta que
+Mercado Público no publica, o que falla en el portal en varios intentos reales
+de días distintos, es un aviso (cierre_adj/no_abren.py). Los bloqueos de IP
+(403/429) no cuentan como intento: el portal se consulta por proxy cuando
+bloquea la IP del servidor (PROXY_* en el .env). Histórico: actas_no_abren.py.
+
 Salida: log en <LEGACY_TEMP_DIR>/cierre_adjudicadas.log (lo lee el panel),
 copia en cierre_adjudicadas/logs/ y reporte JSON por mes en
 cierre_adjudicadas/reportes/. Código: 0 sin fallas · 1 con fallas · 2 error.

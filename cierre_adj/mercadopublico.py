@@ -25,6 +25,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
@@ -51,7 +52,28 @@ CABECERAS_PORTAL = {
     "Accept-Language": "es-CL,es;q=0.9",
 }
 
+# Proxy residencial (el mismo de 2Captcha que usa el RPA diario del clásico:
+# PROXY_USERNAME_BASE / PROXY_PASSWORD / PROXY_GATEWAY en el .env). Solo se usa
+# cuando el portal rechaza la IP del servidor (HTTP 403/429). El rechazo es un
+# estrangulamiento por IP, no dice nada de la licitación. Medido 2026-12-09
+# 12:51, las mismas 3 fichas pedidas a la vez desde 4 IP: prime y clásico (sin
+# actividad previa) 6 de 6 bien; gestor_oc y otra IP que venían pidiendo fichas,
+# 3 de 6 con 403 en 0,04 s, intercalados con respuestas buenas a los segundos.
+# Llega en ráfagas (21, 24 y 25-nov; 1, 6, 7 y 9-dic). Sin sesión fija, el proxy
+# entrega una IP nueva por petición; cada región es un intento.
+PROXY_BASE = os.getenv("PROXY_USERNAME_BASE", "").strip()
+PROXY_CLAVE = os.getenv("PROXY_PASSWORD", "").strip()
+PROXY_GATEWAY = os.getenv("PROXY_GATEWAY", "").strip()
+PROXY_REGIONES = tuple(x.strip() for x in os.getenv("MP_PROXY_REGIONES", "cl,ar,pe").split(",") if x.strip())
+# Con proxy: tras un rechazo, la IP directa descansa estos minutos (insistir
+# contra el estrangulamiento lo alarga). Sin proxy: se espera esto entre
+# reintentos; 5 s no alcanzaba (9-dic: 21 rechazos seguidos en 90 s).
+MIN_SIN_DIRECTO = float(os.getenv("MP_MIN_SIN_DIRECTO", "3"))
+PAUSA_BLOQUEO = float(os.getenv("MP_PAUSA_BLOQUEO", "20"))
+
 _ultima_llamada = 0.0
+_directo_bloqueado_hasta = 0.0
+uso_proxy = {"bloqueos": 0, "paginas_por_proxy": 0, "fallos_proxy": 0}
 
 
 class ErrorAPI(Exception):
@@ -148,6 +170,23 @@ class ErrorTemporal(Exception):
     """Red, timeout o 5xx: se reintenta en la próxima corrida."""
 
 
+class Bloqueado(ErrorTemporal):
+    """El portal rechaza nuestra IP (403/429) y tampoco se pudo por proxy.
+
+    No es un intento sobre la licitación: no cuenta para darla por no
+    descargable (no_abren.py) ni suma a listado_api.intentos."""
+
+
+def proxy_configurado() -> bool:
+    return bool(PROXY_BASE and PROXY_CLAVE and PROXY_GATEWAY)
+
+
+def _proxies(region: str) -> dict:
+    usuario = urllib.parse.quote(f"{PROXY_BASE}-region-{region}", safe="")
+    url = f"http://{usuario}:{urllib.parse.quote(PROXY_CLAVE, safe='')}@{PROXY_GATEWAY}"
+    return {"http": url, "https": url}
+
+
 def nueva_sesion() -> requests.Session:
     """Sesión para el portal, siempre con cabeceras de navegador.
 
@@ -160,22 +199,68 @@ def nueva_sesion() -> requests.Session:
 
 
 def _html(url: str, sesion: requests.Session) -> BeautifulSoup:
-    ultimo = None
-    for t in TIMEOUTS_PORTAL:
-        try:
-            r = sesion.get(url, timeout=t)
+    """Página del portal. IP directa primero; si el portal la bloquea (403/429),
+    por proxy. Lanza SinActa (404), Bloqueado (403/429 también por proxy, o sin
+    proxy configurado) o ErrorTemporal (red, timeout, 5xx)."""
+    global _directo_bloqueado_hasta
+    con_proxy = proxy_configurado()
+    ultimo, bloqueo = None, None
+    if not con_proxy or time.monotonic() >= _directo_bloqueado_hasta:
+        for t in TIMEOUTS_PORTAL:
+            try:
+                r = sesion.get(url, timeout=t)
+            except requests.RequestException as exc:
+                ultimo, bloqueo = exc, None
+                time.sleep(3)
+                continue
             if r.status_code == 404:
                 raise SinActa("404 en el portal")
-            if r.status_code >= 500 or r.status_code == 403:
-                ultimo = f"HTTP {r.status_code}"
+            if r.status_code in (403, 429):
+                bloqueo = f"HTTP {r.status_code}"
+                if con_proxy:
+                    break                 # insistir no lo levanta: al proxy
+                time.sleep(PAUSA_BLOQUEO)  # sin proxy solo queda esperar e insistir
+                continue
+            if r.status_code >= 500:
+                ultimo, bloqueo = f"HTTP {r.status_code}", None
                 time.sleep(5)
                 continue
             r.raise_for_status()
             return BeautifulSoup(r.text, "html.parser")
+        if bloqueo is None:
+            raise ErrorTemporal(f"portal sin respuesta: {ultimo}")
+        uso_proxy["bloqueos"] += 1
+        if not con_proxy:
+            raise Bloqueado(f"portal bloquea la IP ({bloqueo}) y no hay proxy configurado (PROXY_* en el .env)")
+        _directo_bloqueado_hasta = time.monotonic() + MIN_SIN_DIRECTO * 60
+    else:
+        bloqueo = "IP directa bloqueada hace poco"
+
+    ultimo = None
+    for region, t in zip(PROXY_REGIONES, TIMEOUTS_PORTAL + TIMEOUTS_PORTAL[-1:] * len(PROXY_REGIONES)):
+        try:
+            r = sesion.get(url, timeout=t, proxies=_proxies(region))
         except requests.RequestException as exc:
-            ultimo = exc
-            time.sleep(3)
-    raise ErrorTemporal(f"portal sin respuesta: {ultimo}")
+            uso_proxy["fallos_proxy"] += 1
+            bloqueo = f"{bloqueo}; proxy {region}: {type(exc).__name__}"
+            continue
+        if r.status_code == 404:
+            raise SinActa("404 en el portal")
+        if r.status_code in (403, 429):
+            bloqueo = f"{bloqueo}; proxy {region}: HTTP {r.status_code}"
+            continue
+        if r.status_code >= 500:
+            # El portal respondió por una IP que no está bloqueada: es un error
+            # real del acta, no un bloqueo.
+            ultimo = f"HTTP {r.status_code} (por proxy {region})"
+            time.sleep(5)
+            continue
+        r.raise_for_status()
+        uso_proxy["paginas_por_proxy"] += 1
+        return BeautifulSoup(r.text, "html.parser")
+    if ultimo is not None:
+        raise ErrorTemporal(f"portal sin respuesta: {ultimo}")
+    raise Bloqueado(f"portal bloquea la IP: {bloqueo}"[:300])
 
 
 def _texto(soup, id_):
@@ -192,12 +277,31 @@ def _fecha_sql(txt: str, respaldo: str | None) -> str | None:
         return respaldo
 
 
+def estado_ficha(soup) -> str:
+    """Estado que muestra la ficha ('adjudicada', 'revocada', 'suspendida'…)."""
+    img = soup.find(id="imgEstado")
+    src = (img.get("src") or "") if img is not None else ""
+    return src.rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("_", " ") if src else ""
+
+
+def ficha(licitacion: str, sesion: requests.Session | None = None) -> dict:
+    """Nombre, estado y si la ficha enlaza un acta. Para el informe de actas que
+    no abren: 2825-21-L126 llevaba 38 intentos y en la ficha figura revocada."""
+    soup = _html(f"{PORTAL}/Procurement/Modules/RFB/DetailsAcquisition.aspx?idlicitacion={licitacion}",
+                 sesion or nueva_sesion())
+    nombre = soup.find(id="lblNombreLicitacion")
+    adjud = soup.find(id="imgAdjudicacion")
+    return {"nombre": " ".join(nombre.get_text(" ").split()) if nombre is not None else "",
+            "estado": estado_ficha(soup),
+            "enlaza_acta": bool(adjud is not None and adjud.has_attr("href"))}
+
+
 def descargar_acta(licitacion: str, fecha_respaldo: str, sesion: requests.Session | None = None) -> dict:
     """Descarga y parsea el acta. No escribe en la BD.
 
     Devuelve {'estado': 'adjudicada'|'desierta'|'sin_items', 'filas': [tuplas en
     el orden de COLS_LICITACIONES], 'items': n, 'items_con_error': [..]}.
-    Lanza SinActa o ErrorTemporal."""
+    Lanza SinActa, Bloqueado o ErrorTemporal."""
     sesion = sesion or nueva_sesion()
     sesion.headers.update(CABECERAS_PORTAL)
     soup = _html(f"{PORTAL}/Procurement/Modules/RFB/DetailsAcquisition.aspx?idlicitacion={licitacion}", sesion)
@@ -207,7 +311,8 @@ def descargar_acta(licitacion: str, fecha_respaldo: str, sesion: requests.Sessio
         return {"estado": "desierta", "filas": [], "items": 0, "items_con_error": []}
     adjud = soup.find(id="imgAdjudicacion")
     if adjud is None or not adjud.has_attr("href"):
-        raise SinActa("Sin acta de adjudicación ni deserción")
+        estado = estado_ficha(soup)
+        raise SinActa("Sin acta de adjudicación ni deserción" + (f" (estado en MP: {estado})" if estado else ""))
 
     link_acta = PORTAL + adjud["href"]
     acta = _html(link_acta, sesion)

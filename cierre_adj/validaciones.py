@@ -3,8 +3,8 @@
     V1 días del mes con listado diario descargado (monitoreo_descarga)
     V2 listado completo: lo que la API informa como adjudicado está en listado_api
     V3 actas: cada licitación del listado tiene filas en Licitaciones o una
-       razón (desierta / sin ítems / el portal no logra generar el acta);
-       pendientes estado=0
+       razón (desierta / sin ítems / sin acta publicada / el acta no abre en
+       el portal tras varios intentos reales: ver no_abren.py)
     V4 actas completas: ítems adjudicados según la API == ítems 'Adjudicada'
        descargados (licitaciones que entran a consulta5 + las sin filas)
     V5 Licitaciones del mes: clásico == prime (filas por licitación)
@@ -20,14 +20,13 @@ from __future__ import annotations
 
 import calendar
 import json
-import os
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from cierre_adj import bd, mercadopublico as mp, reglas
+from cierre_adj import bd, mercadopublico as mp, no_abren, reglas
 
 
 @dataclass
@@ -113,12 +112,12 @@ def v2_listado_vs_api(cn_c, mes: str, api_mes: dict | None) -> Resultado:
 
 # ------------------------------------------------------------------ V3 ---
 
-# Pendientes con tantos intentos fallidos son actas que el portal no logra
-# generar, no un corte de red: 3932-1-LP26 (1.490 ítems) da 504 del balanceador
-# a los 60 s en 30 intentos (11-sep a 13-oct-2026) y el proceso diario deja de
-# reintentar a los 30. Siguen reintentándose en cada cierre, pero ya no bloquean
-# el sello: se informan como aviso con el detalle para decidir a mano.
-INTENTOS_NO_DESCARGABLE = int(os.getenv("ADJ_INTENTOS_NO_DESCARGABLE", "20"))
+# Qué pendientes bloquean el sello lo decide no_abren.clasificar (función pura,
+# medida contra el historial): un acta que no abre después de varios intentos
+# reales en días distintos es un aviso, no una falla; los bloqueos de IP
+# (403/429) no cuentan como intento ni tapan el diagnóstico anterior.
+# Antes el umbral era "20 intentos" (~20 días): en noviembre 2026 una sola acta
+# rota en el portal dejó el mes sin sello los 7 días de cron.
 
 
 def estado_actas(cn_c, mes: str) -> dict:
@@ -129,29 +128,24 @@ def estado_actas(cn_c, mes: str) -> dict:
                    EXISTS(SELECT 1 FROM {bd.DB_ADJ}.Licitaciones x WHERE x.ADQUISICION = l.licitacion)
             FROM {bd.DB_ADJ}.listado_api l WHERE l.fecha_descarga BETWEEN %s AND %s""",
         (ini, fin))
-    pendientes = [f[0] for f in filas if f[1] == 0 and not f[3]]
-    # Último error solo de las pendientes, en una consulta aparte: como subconsulta
+    pendientes = sorted({f[0] for f in filas if f[1] == 0 and not f[3]})
+    intentos = {f[0]: f[2] for f in filas}
+    # Historial solo de las pendientes, en una consulta aparte: como subconsulta
     # por fila (ORDER BY id DESC LIMIT 1) no usaba idx_licitacion y con 50.075
     # errores tardaba minutos (medido 2026-09-16).
-    ultimo_error: dict = {}
-    for trozo in bd.trozos(pendientes, 500):
-        marcas, vals = bd.en_lista(trozo)
-        for _id, lic, msj in bd.todos(
-            cn_c,
-            f"""SELECT id, licitacion, mensaje_error FROM {bd.DB_ADJ}.errores_procesamiento
-                WHERE licitacion IN ({marcas}) ORDER BY id""", vals):
-            ultimo_error[lic] = msj or ""
-    sin_acta = [x for x in pendientes if "Sin acta" in ultimo_error.get(x, "")]
-    intentos = {f[0]: f[2] for f in filas}
-    no_descargables = [x for x in pendientes if x not in sin_acta and intentos[x] >= INTENTOS_NO_DESCARGABLE]
+    errores = no_abren.errores_de(cn_c, pendientes)
+    diag = {x: no_abren.clasificar(x, errores[x], intentos[x]) for x in pendientes}
     return {
         "total": len(filas),
         "con_filas": [f[0] for f in filas if f[3]],
-        # Mercado Público aún no publica el acta: no es un error nuestro, se reintenta.
-        "sin_acta_en_mp": sin_acta,
-        "no_descargables": [{"licitacion": x, "intentos": intentos[x], "ultimo_error": ultimo_error.get(x, "")[:200]}
-                            for x in no_descargables],
-        "pendientes": [x for x in pendientes if x not in sin_acta and x not in no_descargables],
+        # Mercado Público no publica el acta: no es un error nuestro, se reintenta.
+        "sin_acta_en_mp": [x for x in pendientes if diag[x].categoria == "sin_acta"],
+        # El acta falla en el portal en varios intentos de días distintos.
+        "no_descargables": [{"licitacion": x, "intentos": diag[x].intentos_reales, "dias": diag[x].dias,
+                             "bloqueos": diag[x].bloqueos, "ultimo_error": diag[x].ultimo_error}
+                            for x in pendientes if diag[x].categoria == "no_abre"],
+        "pendientes": [x for x in pendientes if diag[x].categoria == "pendiente"],
+        "motivo_pendientes": {x: diag[x].motivo for x in pendientes if diag[x].categoria == "pendiente"},
         "marcadas_sin_filas": [f[0] for f in filas if f[1] != 0 and not f[3]],
         "pendientes_con_filas": [f[0] for f in filas if f[1] == 0 and f[3]],
     }
@@ -162,14 +156,20 @@ def v3_actas(cn_c, mes: str) -> Resultado:
     e = estado_actas(cn_c, mes)
     r.detalle = {k: v for k, v in e.items() if k != "con_filas"}
     r.detalle["con_filas"] = len(e["con_filas"])
+    # Muchas actas "que no abren" a la vez no son actas rotas: es el portal caído.
+    exceso = len(e["no_descargables"]) > no_abren.TOPE_MES
     avisos = e["sin_acta_en_mp"] or e["marcadas_sin_filas"] or e["no_descargables"]
-    r.estado = "falla" if e["pendientes"] else ("aviso" if avisos else "ok")
+    r.estado = "falla" if (e["pendientes"] or exceso) else ("aviso" if avisos else "ok")
     r.resumen = (f"{e['total']} en listado; con acta {len(e['con_filas'])}; pendientes por error {len(e['pendientes'])}; "
                  f"sin acta publicada en MP {len(e['sin_acta_en_mp'])}; "
                  f"marcadas sin filas (desierta/sin ítems, se verifican en V4) {len(e['marcadas_sin_filas'])}")
+    if e["pendientes"]:
+        r.resumen += " [" + "; ".join(f"{x}: {e['motivo_pendientes'][x]}" for x in e["pendientes"][:5]) + "]"
     if e["no_descargables"]:
-        r.resumen += (f"; el portal no logra generar el acta (≥{INTENTOS_NO_DESCARGABLE} intentos, no bloquea el sello): "
-                      + ", ".join(f"{x['licitacion']} ({x['intentos']})" for x in e["no_descargables"][:10]))
+        r.resumen += ("; el acta no abre en el portal ("
+                      + ("son demasiadas a la vez, bloquea el sello" if exceso else "no bloquea el sello") + "): "
+                      + ", ".join(f"{x['licitacion']} ({x['intentos']} intentos en {x['dias']} días)"
+                                  for x in e["no_descargables"][:10]))
     return r
 
 
