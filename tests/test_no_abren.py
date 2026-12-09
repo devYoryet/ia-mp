@@ -80,6 +80,18 @@ def test_sin_historial_usa_el_contador_viejo():
     assert na.clasificar("x", [], 3).categoria == "pendiente"
 
 
+def test_el_mes_mas_reciente_va_arriba():
+    from cierre_adj import correo
+    filas = [{"mes": "2026-09", "licitacion": "3932-1-LP26", "categoria": "no_abre"},
+             {"mes": "2026-11", "licitacion": "897096-1-LE126", "categoria": "no_abre"},
+             {"mes": "2025-08", "licitacion": "634-63-LP25", "categoria": "sin_acta"},
+             {"mes": "2026-11", "licitacion": "1410-59-LP25", "categoria": "sin_acta"}]
+    assert [f["licitacion"] for f in na.mas_reciente_primero(filas)] == [
+        "1410-59-LP25", "897096-1-LE126", "3932-1-LP26", "634-63-LP25"]
+    tabla = correo.tabla_no_abren(filas)
+    assert tabla.index("2026-11") < tabla.index("2026-09") < tabla.index("2025-08")
+
+
 # ------------------------------------------------------------- proxy ---
 
 class _Resp:

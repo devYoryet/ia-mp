@@ -7,6 +7,8 @@ import html
 import os
 import re
 
+from cierre_adj import no_abren
+
 DESTINOS = [x.strip() for x in os.getenv(
     "ALERT_EMAIL_RECIPIENTS", "soporte.ti@pharmatender.cl,y.danoun@pharmatender.cl").split(",") if x.strip()]
 COLOR = {"ok": "#1e7e34", "aviso": "#b8860b", "falla": "#c82333", "omitida": "#777"}
@@ -28,7 +30,7 @@ def tabla_no_abren(filas: list[dict]) -> str:
     out = ("<table style='border-collapse:collapse;font-size:12px'><tr>"
            + "".join(f"<th style='{_TD};background:#f0f0f0;text-align:left'>{t}</th>" for t in titulos) + "</tr>")
     anterior = None
-    for f in sorted(filas, key=lambda x: (x["mes"], x["licitacion"])):
+    for f in no_abren.mas_reciente_primero(filas):
         lic = html.escape(f["licitacion"])
         enlace = (f"<a href='https://www.mercadopublico.cl/Procurement/Modules/RFB/DetailsAcquisition.aspx"
                   f"?idlicitacion={lic}'>{lic}</a>")

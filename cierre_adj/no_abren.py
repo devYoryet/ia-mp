@@ -131,7 +131,8 @@ def errores_de(cn_c, licitaciones: list[str]) -> dict[str, list[tuple]]:
 def historico(cn_c, desde: str | None = None) -> list[dict]:
     """Todas las licitaciones del listado que siguen sin acta, con su diagnóstico.
 
-    Devuelve [{mes, fecha_listado, **Diagnostico}] ordenado por mes. Solo lectura.
+    Devuelve [{mes, fecha_listado, **Diagnostico}], el mes más reciente primero.
+    Solo lectura.
     Candidatas + IN por índice: un EXISTS contra Licitaciones en el WHERE de
     listado_api hace LooseScan y bloquea la tabla minutos (medido 2026-09-16)."""
     from cierre_adj import bd
@@ -152,4 +153,10 @@ def historico(cn_c, desde: str | None = None) -> list[dict]:
     for lic, fecha, intentos in pendientes:
         d = clasificar(lic, errores[lic], intentos)
         out.append({"mes": f"{fecha:%Y-%m}", "fecha_listado": f"{fecha:%Y-%m-%d}", **d.dict()})
-    return sorted(out, key=lambda x: (x["mes"], x["licitacion"]))
+    return mas_reciente_primero(out)
+
+
+def mas_reciente_primero(filas: list[dict]) -> list[dict]:
+    """El mes más reciente arriba y el más antiguo abajo (pedido 2026-12-09);
+    dentro de cada mes, por código de licitación."""
+    return sorted(sorted(filas, key=lambda x: x["licitacion"]), key=lambda x: x["mes"], reverse=True)

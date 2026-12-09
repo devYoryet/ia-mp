@@ -95,7 +95,7 @@ def _html(filas: list[dict], hoy: str) -> str:
     resumen = ("<table style='border-collapse:collapse;font-size:13px'><tr>"
                + "".join(f"<th style='{td};background:#f0f0f0'>{t}</th>" for t in
                          ("Mes", "MP no publica el acta", "El acta falla en el portal", "Pendiente", "Total")) + "</tr>")
-    for m in sorted(por_mes):
+    for m in sorted(por_mes, reverse=True):   # el mes más reciente arriba
         c = por_mes[m]
         resumen += (f"<tr><td style='{td}'><b>{m}</b></td><td style='{td};text-align:right'>{c['sin_acta'] or ''}</td>"
                     f"<td style='{td};text-align:right'>{c['no_abre'] or ''}</td>"
