@@ -206,7 +206,7 @@ def _html(url: str, sesion: requests.Session) -> BeautifulSoup:
     con_proxy = proxy_configurado()
     ultimo, bloqueo = None, None
     if not con_proxy or time.monotonic() >= _directo_bloqueado_hasta:
-        for t in TIMEOUTS_PORTAL:
+        for n, t in enumerate(TIMEOUTS_PORTAL, 1):
             try:
                 r = sesion.get(url, timeout=t)
             except requests.RequestException as exc:
@@ -218,8 +218,9 @@ def _html(url: str, sesion: requests.Session) -> BeautifulSoup:
             if r.status_code in (403, 429):
                 bloqueo = f"HTTP {r.status_code}"
                 if con_proxy:
-                    break                 # insistir no lo levanta: al proxy
-                time.sleep(PAUSA_BLOQUEO)  # sin proxy solo queda esperar e insistir
+                    break                      # insistir no lo levanta: al proxy
+                if n < len(TIMEOUTS_PORTAL):
+                    time.sleep(PAUSA_BLOQUEO)  # sin proxy solo queda esperar e insistir
                 continue
             if r.status_code >= 500:
                 ultimo, bloqueo = f"HTTP {r.status_code}", None

@@ -36,23 +36,43 @@ import correos
 from cierre_adj import bd, correo, mercadopublico as mp, no_abren, validaciones as v
 
 
-def _con_fichas(filas: list[dict], pausa: float, log=print) -> None:
-    """Agrega nombre y estado actual de la ficha. Si el portal bloquea la IP,
-    mercadopublico sale por proxy; lo que no se pueda leer queda en blanco."""
+def _con_fichas(filas: list[dict], pausa: float, log=print, espera_segunda_vuelta: float = 120) -> None:
+    """Agrega nombre y estado actual de la ficha. Si el portal rechaza la IP,
+    mercadopublico sale por proxy (o espera e insiste); las que igual no se
+    lean se reintentan una vez al final y, si no, quedan sin ese dato."""
     sesion = mp.nueva_sesion()
-    for i, f in enumerate(filas, 1):
+
+    def leer(f: dict) -> bool:
         try:
             datos = mp.ficha(f["licitacion"], sesion)
-            f["nombre"], f["estado_mp"] = datos["nombre"], datos["estado"]
-            if f["categoria"] == "sin_acta" and datos["enlaza_acta"]:
-                f["estado_mp"] += " (la ficha ya enlaza un acta: se bajará en el próximo cierre)"
         except mp.SinActa:
             f["nombre"], f["estado_mp"] = "", "la ficha no existe (404)"
+            return True
         except Exception as exc:  # noqa: BLE001  el informe sale igual
-            f["nombre"], f["estado_mp"] = "", f"ficha no leída ({type(exc).__name__})"
+            f["nombre"], f["estado_mp"] = "", "no se pudo consultar la ficha"
+            f["_error_ficha"] = type(exc).__name__
+            return False
+        f["nombre"], f["estado_mp"] = datos["nombre"], datos["estado"]
+        f.pop("_error_ficha", None)
+        if f["categoria"] == "sin_acta" and datos["enlaza_acta"]:
+            f["estado_mp"] += " (la ficha ya enlaza un acta: se bajará en el próximo cierre)"
+        return True
+
+    sin_leer = []
+    for i, f in enumerate(filas, 1):
+        if not leer(f):
+            sin_leer.append(f)
         if i % 10 == 0:
-            log(f"   fichas: {i}/{len(filas)}")
+            log(f"   fichas: {i}/{len(filas)} ({len(sin_leer)} sin leer)")
         time.sleep(pausa)
+    if sin_leer:
+        log(f"   fichas: {len(sin_leer)} sin leer; segundo intento en {espera_segunda_vuelta:.0f} s")
+        time.sleep(espera_segunda_vuelta)
+        quedan = 0
+        for f in sin_leer:
+            quedan += not leer(f)
+            time.sleep(pausa)
+        log(f"   fichas: tras el segundo intento quedan {quedan} sin leer")
 
 
 def _csv(filas: list[dict]) -> bytes:
