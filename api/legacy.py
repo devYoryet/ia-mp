@@ -180,6 +180,18 @@ MODULOS: dict[str, Modulo] = {
         finalizadores=("CIERRE ADJUDICADAS TERMINADO", "ERROR CRITICO"),
         emoji="🏁",
     ),
+    "importaciones-aladi": Modulo(
+        slug="importaciones-aladi",
+        titulo="Importaciones ALADI",
+        descripcion="Carga el Excel «Importaciones Aladi 29-30» (hoja Prod Farm Revisados) en Clásico y Prime: "
+                    "compara con lo publicado y aplica solo los cambios, verificando fila a fila.",
+        script="../importaciones_aladi.py",
+        log="importaciones_aladi.log",
+        accept=".xlsx,.xlsm",
+        args=lambda path, nombre: [str(path), "--borrar-archivo"],
+        finalizadores=("FINALIZADO EXITOSAMENTE", "ERROR CRÍTICO"),
+        emoji="🌎",
+    ),
     "cenabast": Modulo(
         slug="cenabast",
         titulo="Subida Cenabast",
@@ -301,6 +313,72 @@ Todo se decide leyendo el <b>contenido</b>, no el nombre del archivo.
 <div style='margin:6px 0 18px'>
   <a href='/legacy/parquet/descargar'><button type=button class=sec>⬇ Descargar último .parquet</button></a>
 </div>
+"""
+
+
+# ===================================================== IMPORTACIONES ALADI ===
+# Estado de lo publicado (se pide por JS: la página no espera a prime) y qué revisa
+# la carga. La lógica vive en importaciones_aladi.py.
+
+_ALADI_TTL = 60.0
+_aladi_cache: dict = {"t": 0.0, "datos": None}
+
+
+def _aladi_publicado() -> list[dict]:
+    if _aladi_cache["datos"] is not None and time.time() - _aladi_cache["t"] < _ALADI_TTL:
+        return _aladi_cache["datos"]
+    import importaciones_aladi
+    datos = importaciones_aladi.estado_publicado()
+    _aladi_cache.update(t=time.time(), datos=datos)
+    return datos
+
+
+_PANEL_ALADI = """
+<style>
+  #aladi-estado th, #aladi-estado td { padding:8px 10px; border-bottom:1px solid rgba(120,140,170,.18); text-align:left; }
+  #aladi-estado th { font-size:11.5px; text-transform:uppercase; letter-spacing:.4px; color:#6b7689; }
+</style>
+<h2>🌎 Publicado hoy</h2>
+<table id=aladi-estado style='width:100%;border-collapse:collapse;font-size:13.5px;margin:6px 0 4px'>
+<thead><tr><th>Servidor</th><th>Filas</th><th>Desde</th><th>Hasta</th><th>Último mes (Fecha)</th></tr></thead>
+<tbody><tr><td colspan=5>Consultando...</td></tr></tbody></table>
+<h2>Qué hace y qué revisa</h2>
+<div class=aviso>
+El Excel trae toda la historia (2020 en adelante) y se revisa entero cada mes, así que la carga no agrega
+"el mes nuevo": <b>compara el Excel con lo publicado y aplica solo la diferencia</b>.
+<ul style='margin:8px 0 0 18px'>
+  <li><b>Hoja y títulos:</b> se lee la hoja <code>Prod Farm Revisados</code>; sus 39 títulos deben venir en el
+      orden de siempre (Corr, Importador, Rut Importador... Prec_Unit_FOB_PHT). Si falta o sobra una columna, no se
+      carga nada y se indica cuál.</li>
+  <li><b>Frenos:</b> se rechaza un Excel que llegue a un mes anterior al publicado, que traiga menos del 90 % de
+      las filas o que no traiga algún mes ya publicado (protege contra subir el archivo equivocado).</li>
+  <li><b>Formato:</b> el mismo que ya tenía prime. Los decimales con coma (<code>2,4</code>) pasan a número y los
+      textos en columnas numéricas (<code>S/Dato</code>) quedan vacíos; el informe dice cuántos fueron.</li>
+  <li><b>Cómo escribe:</b> si cambian pocas filas (lo normal: un mes nuevo y algunas revisadas), las quita y
+      agrega en una sola transacción. Si es la primera carga o cambia casi todo, arma la tabla aparte y la
+      intercambia en un instante; la versión anterior queda en <code>importaciones_respaldo</code>. En ambos casos
+      escribe por lotes con pausas y espera si la base está ocupada: no la sobrecarga.</li>
+  <li><b>Verificación:</b> antes de confirmar se relee la tabla y debe ser idéntica al Excel, fila por fila. Si no,
+      no se publica nada. Al final se agrega el mes nuevo a <code>Fecha</code>, que es lo que muestra prime.</li>
+  <li><b>Tiempo:</b> unos 2 a 4 minutos con un archivo de 160 MB. El avance se ve en la consola.</li>
+</ul>
+</div>
+<script>
+fetch('/legacy/importaciones-aladi/publicado?t=' + Date.now()).then(r => r.json()).then(datos => {
+  const fmt = n => (n === null || n === undefined) ? '—' : n.toLocaleString('es-CL');
+  const tb = document.querySelector('#aladi-estado tbody');
+  tb.innerHTML = '';
+  for (const d of datos) {
+    const tr = document.createElement('tr');
+    const celdas = d.error ? [d.servidor, 'sin conexión', '', '', d.error]
+                           : [d.servidor, fmt(d.filas), d.desde || '—', d.hasta || '—', d.ultimo || '—'];
+    for (const c of celdas) { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); }
+    tb.appendChild(tr);
+  }
+}).catch(() => {
+  document.querySelector('#aladi-estado tbody').innerHTML = '<tr><td colspan=5>No se pudo consultar.</td></tr>';
+});
+</script>
 """
 
 
@@ -678,6 +756,9 @@ def _vista_modulo(slug: str, usuario: dict | None = None) -> str:
     if slug == "parquet":
         panel_meses = _PANEL_PARQUET
         subtitulo_subida = "<h2>📤 Subir el Excel</h2>"
+    if slug == "importaciones-aladi":
+        panel_meses = _PANEL_ALADI
+        subtitulo_subida = "<h2>📤 Subir el Excel</h2>"
     if slug == "item-detalle":
         filas_html = ""
         for it in _estado_meses(6):
@@ -952,6 +1033,11 @@ async def cierre_ejecutar(request: Request, modo: str = Form(...), mes: str = Fo
         pass
     pid = _lanzar_cierre(modo, mes, forzar == "1", usuario.get("email") or "?")
     return {"ok": True, "pid": pid}
+
+
+@router.get("/importaciones-aladi/publicado")
+def aladi_publicado():
+    return JSONResponse(_aladi_publicado())
 
 
 @router.get("/cierre-adjudicadas/meses")
