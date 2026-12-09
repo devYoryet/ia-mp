@@ -29,7 +29,7 @@ from datetime import datetime
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import getaddresses
+from email.utils import formataddr, getaddresses
 from pathlib import Path
 
 TEMP_DIR = Path(os.getenv("LEGACY_TEMP_DIR", "/host/storage/temp"))
@@ -56,6 +56,13 @@ DESTINOS_TD_MEDICAMENTOS = (
     "Mauricio Moraga <m.moraga@pharmatender.cl>, "
     "Benjamin Saavedra Burgos Vieytes <b.saavedra@pharmatender.cl>"
 )
+# Histórico de actas que no abren (actas_no_abren.py): además de los técnicos de
+# ALERT_EMAIL_RECIPIENTS. Pedido de la dueña, 9-dic-2026.
+DESTINOS_ACTAS_NO_ABREN = (
+    "Mauricio Moraga <m.moraga@pharmatender.cl>, "
+    "Marcial Saavedra <m.saavedra@pharmatender.cl>, "
+    "Hernan Opazo <h.opazo@pharmatender.cl>"
+)
 DESTINOS_CIERRE_ADJ = (
     "Mauricio Moraga <m.moraga@pharmatender.cl>, "
     "Marcial Saavedra <m.saavedra@pharmatender.cl>, "
@@ -72,6 +79,16 @@ def nombre_mes(anio: int, mes: int) -> str:
 
 def mes_siguiente(anio: int, mes: int) -> tuple[int, int]:
     return (anio + 1, 1) if mes == 12 else (anio, mes + 1)
+
+
+def unir_destinos(*listas: str) -> str:
+    """Une listas "Nombre <email>, email" sin repetir casillas (gana la primera aparición)."""
+    vistos, salida = set(), []
+    for nombre, casilla in getaddresses([x for x in listas if x]):
+        if casilla and casilla.lower() not in vistos:
+            vistos.add(casilla.lower())
+            salida.append(formataddr((nombre, casilla)))
+    return ", ".join(salida)
 
 
 def enviar(asunto: str, texto: str, destinos: str, log=print, adjuntos: list | None = None,

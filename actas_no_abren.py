@@ -18,7 +18,9 @@ Uso (en el container del panel):
     python actas_no_abren.py --sin-correo     # solo lo imprime
     python actas_no_abren.py --desde 2026-06-01 --sin-fichas
 
-Destinatarios: ALERT_EMAIL_RECIPIENTS (los del resumen técnico del cierre).
+Destinatarios: ALERT_EMAIL_RECIPIENTS (los del resumen técnico del cierre) más
+gerencia (correos.DESTINOS_ACTAS_NO_ABREN, o CORREO_ACTAS_NO_ABREN_DESTINOS en el
+.env). `--para "a@x.cl, b@x.cl"` lo envía solo a esas casillas (reenvío puntual).
 No escribe en ninguna base de datos.
 """
 
@@ -27,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import os
 import sys
 import time
 from collections import Counter
@@ -34,6 +37,13 @@ from datetime import datetime
 
 import correos
 from cierre_adj import bd, correo, mercadopublico as mp, no_abren, validaciones as v
+
+
+def destinos() -> str:
+    """Técnicos + gerencia, sin repetir casillas."""
+    return correos.unir_destinos(
+        ", ".join(correo.DESTINOS),
+        os.getenv("CORREO_ACTAS_NO_ABREN_DESTINOS", correos.DESTINOS_ACTAS_NO_ABREN))
 
 
 def _con_fichas(filas: list[dict], pausa: float, log=print, espera_segunda_vuelta: float = 120) -> None:
@@ -131,6 +141,8 @@ def main() -> int:
     ap.add_argument("--sin-fichas", action="store_true", help="no consulta la ficha actual de cada licitación")
     ap.add_argument("--sin-correo", action="store_true", help="solo imprime")
     ap.add_argument("--pausa", type=float, default=2.0, help="segundos entre fichas")
+    ap.add_argument("--para", metavar="CASILLAS", default=None,
+                    help="enviar solo a estas casillas (por defecto: técnicos + gerencia)")
     a = ap.parse_args()
 
     def log(msg: str = "") -> None:
@@ -160,7 +172,7 @@ def main() -> int:
              f"Total {len(filas)}: Mercado Público no publica el acta {tot['sin_acta']}; el acta falla en el portal "
              f"{tot['no_abre']}; pendientes {tot['pendiente']}.\n\nEl detalle va en el CSV adjunto.")
     ok = correos.enviar(f"Actas que no abren en Mercado Público - histórico por mes (al {hoy})", texto,
-                        ", ".join(correo.DESTINOS), log,
+                        a.para or destinos(), log,
                         adjuntos=[(f"actas_que_no_abren_{datetime.now(v.ZONA):%Y%m%d}.csv", _csv(filas), "csv")],
                         html=cuerpo)
     return 0 if ok else 1

@@ -189,3 +189,14 @@ def test_500_por_proxy_es_error_real_del_acta(portal):
 
 def test_clave_del_proxy_va_escapada(portal):
     assert portal._proxies("cl")["https"] == "http://usuario-region-cl:cl%40ve%3Arara@proxy.ejemplo:2334"
+
+
+def test_el_historico_va_a_tecnicos_y_gerencia_sin_repetir(monkeypatch):
+    import actas_no_abren
+    import correos
+    from cierre_adj import correo
+    monkeypatch.setattr(correo, "DESTINOS", ["soporte.ti@pharmatender.cl", "M.Saavedra@pharmatender.cl"])
+    monkeypatch.delenv("CORREO_ACTAS_NO_ABREN_DESTINOS", raising=False)
+    casillas = [c for _, c in correos.getaddresses([actas_no_abren.destinos()])]
+    assert casillas == ["soporte.ti@pharmatender.cl", "M.Saavedra@pharmatender.cl",
+                        "m.moraga@pharmatender.cl", "h.opazo@pharmatender.cl"]
