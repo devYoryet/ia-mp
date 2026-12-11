@@ -552,6 +552,12 @@ def clasificar_fila(
             _rec = preclasificador.recuperar_comp_de_glosa(taxonomia, tabla, r.pactivo, _txt)
             if _rec:
                 r.composicion = _rec
+        # Convención del árbol (hoy solo 'Aposito'): presentación única del árbol
+        # oficial y tipo de la glosa en la comp. Va al final, sobre lo ya validado.
+        r.composicion, r.presentacion = preclasificador.aplicar_convencion_arbol(
+            taxonomia, tabla, r.pactivo, r.composicion, r.presentacion,
+            fila.get("Descripcion"),
+        )
     # Trazabilidad: si una rama (modelo_pactivo/marcas/regla) anuló su predicción
     # por un veto, registrarlo. Los vetos de inicio/jabón/claude ya vienen con
     # veto_aplicado seteado en su Resultado.

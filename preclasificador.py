@@ -397,3 +397,58 @@ def recuperar_comp_de_glosa(tax, tabla: str, pactivo: Optional[str],
         if cc and normalizar_valor(cc) not in ("sincla", "sinclas"):
             return cc
     return None
+
+
+# ── Convención del árbol para APÓSITO (auditoría fase 2, 10-dic-2026) ─────────
+# PRESENTACIÓN: el árbol oficial (Base ∪ diccionario ∪ pactivos_extra) de
+# 'Aposito' admite UNA sola presentación, 'Sin Clas'. Así está en todo el
+# histórico previo a la IA (20.751 compras ágiles + 12.007 licitaciones) y en el
+# 100 % del desglose que las personas tipean sin sugerencia. 'Aposito' como
+# presentación apareció el 29-may-2026 con la IA y se autoalimentaba: la IA la
+# sugería, se aprobaba, entraba al histórico humano y `canonizar_pres` la daba
+# por válida. Acá se impone la única presentación del árbol oficial (no la del
+# histórico). Si algún día Base le agrega otra presentación, esto deja de forzar.
+#
+# COMPOSICIÓN: el TIPO del árbol cuando la DESCRIPCIÓN nombra exactamente uno
+# (si nombra dos — "alginato con plata" — no se elige). Solo rellena una comp
+# vacía o sin tipo ('Sin cla' / 'Sin Clas'); nunca cambia un tipo ya puesto.
+# Medido sobre 50.762 apósitos aprobados: cuando la persona puso un tipo y la
+# glosa nombra uno solo, coinciden en el 95,1 % (8.197 filas); el desacuerdo es
+# sobre todo "Aquacel/Mepilex AG" que un revisor etiqueta 'Con Alginato'.
+# Palabras descartadas por medición: 'clorhexidina' (los Tegaderm CHG son
+# 'Transparente' para las personas), 'tegaderm' y 'duoderm' a secas (la marca
+# tiene varias líneas), 'ringer'.
+# Efecto en el envío: ninguno — los clientes activos con apósito tienen una
+# entrada abierta en su diccionario (medido 2026-12-10). Es calidad del dato.
+PACTIVOS_CONVENCION_ARBOL = {"aposito"}
+_TIPOS_APOSITO = (
+    ("Con Alginato", re.compile(r"alginat")),
+    ("Con Plata", re.compile(r"\bplata\b|\bsilver\b|\bag\b|acticoat|\bargent")),
+    ("Con Antimicrobiano", re.compile(r"antimicrob|phmb|polihexa|biguanid|\bdacc\b|sorbact|\bamd\b")),
+    ("Hidrocoloides", re.compile(r"hidrocoloid|hydrocoll")),
+    ("Hidrogel", re.compile(r"hidrogel|hydrogel|intrasite|\bnu-?gel\b")),
+    ("Transparente", re.compile(r"transparent|\btransp\b|\bfilm\b|opsite|pelicula|hydrofilm")),
+)
+
+
+def aplicar_convencion_arbol(tax, tabla: str, pactivo: Optional[str],
+                             comp: Optional[str], pres: Optional[str],
+                             descripcion: Optional[str]) -> tuple:
+    """Devuelve (comp, pres) con la convención del árbol para los pactivos de
+    PACTIVOS_CONVENCION_ARBOL (hoy solo 'Aposito'). Cualquier otro pactivo pasa
+    intacto. Ver el comentario de arriba para el porqué y lo medido."""
+    pact_n = normalizar(pactivo or "")
+    if pact_n not in PACTIVOS_CONVENCION_ARBOL:
+        return comp, pres
+    oficiales = {p.strip() for p in getattr(tax, "pres_por_pactivo", {}).get(pact_n, set())
+                 if p and p.strip()}
+    if len(oficiales) == 1:
+        pres = next(iter(oficiales))
+    if normalizar_valor(comp or "") in ("", "sincla", "sinclas"):
+        glosa = normalizar(descripcion or "")
+        tipos = [t for t, rx in _TIPOS_APOSITO if rx.search(glosa)]
+        if len(tipos) == 1:
+            cc = canonizar_comp(tax, tabla, pactivo, tipos[0])
+            if cc and normalizar_valor(cc) not in ("sincla", "sinclas"):
+                comp = cc
+    return comp, pres
